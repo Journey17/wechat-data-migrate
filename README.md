@@ -1,10 +1,14 @@
 # wechat-data-migrate
 
-**macOS 专用**：把微信（含多开副本）的数据目录迁移到外置磁盘——**软链接方案，不改程序、不改配置、可随时回滚**。
+**macOS 专用**：把微信数据目录迁移到外置磁盘——按是否开启沙盒提供两套经实测验证的方案，**不改程序签名、可随时回滚**：
+
+- **无沙盒多开副本**（如 [wechat-multi-pro](https://github.com/Journey17/wechat-multi-pro) 生成的 `小微信1.app`）：使用本仓库 `migrate.sh` **软链接方案**。
+- **官方沙盒版主微信**（`WeChat.app`，开启 `com.apple.security.app-sandbox`）：软链接会被沙盒拦截（整目录软链崩溃、子目录软链静默忽略），请使用 **APFS 独立宗卷直接挂载方案**，详见 [docs/sandbox-apfs-volume.md](docs/sandbox-apfs-volume.md)。
+
+> `migrate.sh` 已内置沙盒检测：若误对官方沙盒版 `WeChat.app` 执行 `plan/apply`，会自动拦截并提示改用 APFS 独立宗卷方案。
 
 微信数据动辄十几到几十 GB（一个多开副本常有 10~30 GB），而 App 本体只有几百 MB。
-本工具把数据目录 `Documents` 软链到外置盘，微信仍按原路径读写，实际数据落在外置盘，
-本机只留一个链接。
+对无沙盒多开副本，本工具把数据目录 `Documents` 软链到外置盘，微信仍按原路径读写，实际数据落在外置盘，本机只留一个链接。
 
 ## 为什么是软链接？
 
@@ -32,10 +36,10 @@ macOS 沙盒应用通过容器路径访问数据。把 `Documents` 换成指向�
 
 ```bash
 # 1. 预演：看数据量、目标空间、将要执行的步骤（只读，不改任何东西）
-./migrate.sh plan --app "小微信1.app" --to /Volumes/WeixinData
+./migrate.sh plan --app "小微信1.app" --to /Volumes/ExternalDisk
 
 # 2. 执行迁移（复制 → 校验 → 切换软链，原始数据保留为本机备份）
-./migrate.sh apply --app "小微信1.app" --to /Volumes/WeixinData
+./migrate.sh apply --app "小微信1.app" --to /Volumes/ExternalDisk
 
 # 3. 启动微信验证：能登录、历史消息在、能收发新消息
 open "/Applications/小微信1.app"
@@ -79,6 +83,7 @@ rm -rf ~/Library/Containers/<BundleID>/Data/Documents_backup_<时间戳>
   如果你用 [wechat-multi-pro](https://github.com/Journey17/wechat-multi-pro) 启动微信，
   它的启动脚本会检查数据目录是否存在。
 - ⚠️ 迁移后**先验证再删备份**，删除备份等于放弃回滚路径。
+- ⚠️ **外置盘本身也是单点故障**：若没有 Time Machine，请定期对重要聊天数据做异盘或云端备份。
 - 🟡 微信数据是明文缓存（图片、文件、数据库），外置盘请妥善保管。
 - 🟡 如果用 Time Machine 备份外置盘，数据会被备份两次（本机 + 外置盘），
   可在 Time Machine 设置里排除外置盘上的 `WeChatData` 目录。

@@ -1,17 +1,20 @@
 #!/bin/bash
 # =============================================================================
-# WeChat Data Migrate - 把微信（含多开副本）的数据目录迁移到外置磁盘
+# WeChat Data Migrate - 把无沙盒微信多开副本的数据目录软链迁移到外置磁盘
 #
 # 原理：把 ~/Library/Containers/<bundle-id>/Data/Documents 软链到外置盘，
 #       微信仍按原路径读写，实际数据落在外置盘。
+# 注意：仅适用于无沙盒的 ad-hoc 重签多开副本（如小微信1.app）。
+#       官方沙盒版主微信（WeChat.app）不支持软链，请改用 APFS 独立宗卷挂载方案
+#       （详见 docs/sandbox-apfs-volume.md）。
 #
 # 用法：
-#   ./migrate.sh plan     --app "小微信1.app" --to /Volumes/Disk   # 预演，不改任何东西
-#   ./migrate.sh apply    --app "小微信1.app" --to /Volumes/Disk   # 执行迁移
-#   ./migrate.sh verify   --app "小微信1.app"                      # 校验迁移状态
-#   ./migrate.sh rollback --app "小微信1.app"                      # 回滚到本机目录
+#   ./migrate.sh plan     --app "小微信1.app" --to /Volumes/ExternalDisk   # 预演，不改任何东西
+#   ./migrate.sh apply    --app "小微信1.app" --to /Volumes/ExternalDisk   # 执行迁移
+#   ./migrate.sh verify   --app "小微信1.app"                              # 校验迁移状态
+#   ./migrate.sh rollback --app "小微信1.app"                              # 回滚到本机目录
 #
-# 要求：目标磁盘为 APFS；执行前退出对应微信。
+# 建议：目标磁盘使用 APFS；执行前退出对应微信。
 # 不需要 sudo（微信容器在用户主目录下）。
 # =============================================================================
 set -euo pipefail
@@ -42,12 +45,13 @@ usage() {
   rollback  回滚（删除软链，恢复本机数据；优先用备份，否则从外置盘拷回）
 
 参数:
-  --app     位于 /Applications 的 App 名称，如 "微信.app" 或 "小微信1.app"
-  --to      外置盘挂载点，如 /Volumes/WeixinData（apply/plan 需要）
+  --app     位于 /Applications 的无沙盒微信副本名，如 "小微信1.app"
+            （官方沙盒版 WeChat.app 不支持软链，详见 docs/sandbox-apfs-volume.md）
+  --to      外置盘挂载点，如 /Volumes/ExternalDisk（apply/plan 需要）
 
 示例:
-  ./migrate.sh plan     --app "小微信1.app" --to /Volumes/WeixinData
-  ./migrate.sh apply    --app "小微信1.app" --to /Volumes/WeixinData
+  ./migrate.sh plan     --app "小微信1.app" --to /Volumes/ExternalDisk
+  ./migrate.sh apply    --app "小微信1.app" --to /Volumes/ExternalDisk
   ./migrate.sh verify   --app "小微信1.app"
   ./migrate.sh rollback --app "小微信1.app"
 EOF
@@ -91,6 +95,13 @@ is_running() {
     pgrep -f "$APP_DIR/$APP/Contents/MacOS/WeChat" >/dev/null 2>&1
 }
 
+# 检测目标 App 是否开启了 macOS App Sandbox（官方主微信开启沙盒，软链会导致崩溃或被静默忽略）
+is_sandboxed() {
+    codesign -d --entitlements :- "$APP_DIR/$APP" 2>/dev/null \
+        | grep -A1 "com.apple.security.app-sandbox" \
+        | grep -q "<true/>"
+}
+
 count_files() {
     # -L：若 $1 是软链则跟随；失败不中断
     find -L "$1" -type f 2>/dev/null | wc -l | tr -d ' '
@@ -100,11 +111,15 @@ bytes_kb() {
     du -sk "$1" 2>/dev/null | awk '{print $1}'
 }
 
-# 关键数据库文件的整体指纹（SHA-256）。比 hash 全部文件快得多，且覆盖核心数据。
+# 关键数据库目录的整体指纹（SHA-256）：优先覆盖 db_storage 全部文件，回退匹配 *.db*，且禁止空集假通过
 db_fingerprint() {
-    ( cd "$1" && find . \( -name "*.db" -o -name "*.db-wal" -o -name "*.db-shm" \) \
-        -type f -print0 2>/dev/null \
-        | sort -z | xargs -0 shasum -a 256 2>/dev/null \
+    local files
+    files=$( cd "$1" && {
+        find . -path '*/db_storage/*' -type f 2>/dev/null
+        find . \( -name "*.db" -o -name "*.db-wal" -o -name "*.db-shm" \) -type f 2>/dev/null
+    } | LC_ALL=C sort -u )
+    [[ -n "$files" ]] || return 1
+    ( cd "$1" && printf '%s\n' "$files" | tr '\n' '\0' | xargs -0 shasum -a 256 2>/dev/null \
         | shasum -a 256 | awk '{print $1}' )
 }
 
@@ -119,12 +134,22 @@ cmd_plan() {
     info "数据目录:  $DOCS"
     info "目标位置:  $TARGET"
 
+    if is_sandboxed; then
+        die "${APP} 开启了 macOS App Sandbox（官方签名版），不支持软链接迁移。请改用 APFS 独立宗卷挂载方案（见 docs/sandbox-apfs-volume.md）"
+    fi
+
     [[ -d "$DATA" ]] || die "容器不存在：${DATA}（启动过微信吗？）"
     [[ -d "$DOCS" ]] || { warn "Documents 不存在（微信可能从未登录过）"; }
 
     if [[ -L "$DOCS" ]]; then
-        warn "Documents 已是软链接 → 当前指向 $(readlink "$DOCS")"
-        warn "这是已迁移状态，无需再 apply"
+        local cur_dest
+        cur_dest=$(readlink "$DOCS")
+        warn "Documents 已是软链接 → 当前指向 $cur_dest"
+        if [[ -d "$cur_dest" ]]; then
+            ok "目标可达（这是已迁移状态，无需再 apply）"
+        else
+            warn "目标不可达（外置盘未挂载？）"
+        fi
         return 0
     fi
 
@@ -158,6 +183,9 @@ cmd_plan() {
 
 cmd_apply() {
     [[ -n "$TO" ]] || die "apply 需要 --to"
+    if is_sandboxed; then
+        die "${APP} 开启了 macOS App Sandbox（官方签名版），不支持软链接迁移。请改用 APFS 独立宗卷挂载方案（见 docs/sandbox-apfs-volume.md）"
+    fi
     [[ -d "$DATA" ]] || die "容器不存在：${DATA}（启动过微信吗？）"
     [[ -d "$DOCS" ]] || die "数据目录不存在：$DOCS"
     if [[ -L "$DOCS" ]]; then
@@ -191,7 +219,8 @@ cmd_apply() {
     local src_n dst_n src_fp dst_fp
     src_n=$(count_files "$DOCS");       dst_n=$(count_files "$TARGET")
     [[ "$src_n" == "$dst_n" ]] || die "文件数不一致（源 $src_n vs 目标 ${dst_n}），已中止，原数据未动"
-    src_fp=$(db_fingerprint "$DOCS"); dst_fp=$(db_fingerprint "$TARGET")
+    src_fp=$(db_fingerprint "$DOCS") || die "源目录未找到任何数据库文件（db_storage / *.db*），拒绝继续"
+    dst_fp=$(db_fingerprint "$TARGET") || die "目标目录未找到任何数据库文件（db_storage / *.db*），已中止，原数据未动"
     [[ "$src_fp" == "$dst_fp" ]] || die "数据库指纹不一致（源 $src_fp vs 目标 ${dst_fp}），已中止，原数据未动"
     ok "校验通过：$dst_n 个文件，db 指纹一致"
 
@@ -235,8 +264,8 @@ cmd_verify() {
         warn "存在本地备份，可随时 rollback: $(latest_backup)"
     fi
     if is_running; then
-        local n; n=$(lsof -n 2>/dev/null | grep -F "$DOCS" | wc -l | tr -d ' ')
-        info "微信运行中，当前打开 $n 个相关文件"
+        local n; n=$(lsof -n 2>/dev/null | grep -F "$dest" | wc -l | tr -d ' ')
+        info "微信运行中，当前打开 $n 个外置盘相关文件"
     fi
 }
 
@@ -253,6 +282,11 @@ cmd_rollback() {
     dest=$(readlink "$DOCS")
     backup=$(latest_backup)
 
+    # 先验证回退路径可用，再删除软链接（避免无备份且盘未插时把软链删掉导致路径消失）
+    if [[ -z "$backup" && ! -d "$dest" ]]; then
+        die "无本地备份且外置盘不可达（${dest}），已中止回滚（软链未动）；请先插盘后重试"
+    fi
+
     info "删除软链接 $DOCS"
     rm "$DOCS"
 
@@ -260,7 +294,6 @@ cmd_rollback() {
         info "从备份恢复: $backup"
         mv "$backup" "$DOCS"
     else
-        [[ -d "$dest" ]] || die "无备份且外置盘不可达——数据仅在外置盘（${dest}），请先插盘"
         info "无本地备份，从外置盘复制回本机（${dest}）"
         ditto "$dest" "$DOCS"
     fi

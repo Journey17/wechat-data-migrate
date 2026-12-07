@@ -2,7 +2,7 @@
 
 ## 迁移前
 
-- [ ] 外置盘已格式化（推荐 APFS），挂载点已知（如 `/Volumes/WeixinData`）
+- [ ] 外置盘已格式化（推荐 APFS），挂载点已知（如 `/Volumes/ExternalDisk`）
 - [ ] 外置盘可用空间 > 数据量 × 1.05（`plan` 会自动检查）
 - [ ] 对应微信已完全退出（⌘Q，不是关窗口）
 - [ ] 已知该 App 的 Bundle ID（`verify` / `plan` 会显示）

@@ -1,16 +1,16 @@
-# 迁移示例
+# 迁移示例（无沙盒多开副本）
 
-下面是一次完整迁移的流程示意（数据与路径均为示例，请以实际为准）。
+下面是一次完整软链迁移的流程示意（数据与路径均为示例，请以实际为准）。
 
-无论迁移的是微信本体还是多开副本，操作方式完全相同，下面以 `微信.app` 为例。
+> 注意：本示例适用于无沙盒的多开副本（如 `小微信1.app`）。官方沙盒版主微信（`WeChat.app`）不支持软链接，请改看 [docs/sandbox-apfs-volume.md](../docs/sandbox-apfs-volume.md)。
 
 ## 1. 预演
 
 ```console
-$ ./migrate.sh plan --app "微信.app" --to /Volumes/ExternalDisk
-→ App:       微信.app（com.tencent.xinWeChat）
-→ 数据目录:  ~/Library/Containers/com.tencent.xinWeChat/Data/Documents
-→ 目标位置:  /Volumes/ExternalDisk/WeChatData/微信.app/Documents
+$ ./migrate.sh plan --app "小微信1.app" --to /Volumes/ExternalDisk
+→ App:       小微信1.app（com.tencent.xinWeChat.dual.xxxxxxxx）
+→ 数据目录:  ~/Library/Containers/com.tencent.xinWeChat.dual.xxxxxxxx/Data/Documents
+→ 目标位置:  /Volumes/ExternalDisk/WeChatData/小微信1.app/Documents
 → 数据量:    约 12 GB（约 5 万个文件）
 → 目标盘可用: 约 30 GB
 ✓ 空间足够
@@ -29,7 +29,7 @@ $ ./migrate.sh plan --app "微信.app" --to /Volumes/ExternalDisk
 ## 2. 执行
 
 ```console
-$ ./migrate.sh apply --app "微信.app" --to /Volumes/ExternalDisk
+$ ./migrate.sh apply --app "小微信1.app" --to /Volumes/ExternalDisk
 → 步骤 1/5 创建目标目录
 → 步骤 2/5 复制数据（大目录可能需要几分钟，请勿中断）
 → 步骤 3/5 校验
@@ -39,16 +39,16 @@ $ ./migrate.sh apply --app "微信.app" --to /Volumes/ExternalDisk
 → 步骤 5/5 创建软链接
 ✓ 软链接已创建
 
-✓ 迁移完成。请启动微信验证登录/看历史消息/收一条新消息。
+✓ 迁移完成。请启动小微信1.app 验证登录/看历史消息/收一条新消息。
 ```
 
 ## 3. 验证
 
-启动微信，确认能登录、历史消息完整、收发正常：
+启动副本微信，确认能登录、历史消息完整、收发正常：
 
 ```console
-$ ./migrate.sh verify --app "微信.app"
-✓ Documents 是软链接 → /Volumes/ExternalDisk/WeChatData/微信.app/Documents
+$ ./migrate.sh verify --app "小微信1.app"
+✓ Documents 是软链接 → /Volumes/ExternalDisk/WeChatData/小微信1.app/Documents
 ✓ 目标可达
 → 数据量: 约 5 万个文件
 ! 存在本地备份，可随时 rollback
